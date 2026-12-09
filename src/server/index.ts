@@ -54,6 +54,10 @@ app.use('/api/*', (_req: Request, res: Response) => {
 });
 
 async function setupFrontend(expressApp: Express): Promise<void> {
+  if (process.env.VERCEL) {
+    return;
+  }
+
   if (!isCompiled && process.env.NODE_ENV !== 'production' && process.env.NODE_ENV !== 'test') {
     const { createServer } = await import('vite');
     const vite = await createServer({
