@@ -16,7 +16,8 @@ import { sendError, sendSuccess } from './utils/response';
 
 const app: Express = express();
 const PORT = Number(process.env.PORT) || 3000;
-const isCompiled = __filename.endsWith('.js');
+const isCompiled =
+  typeof __filename === 'string' ? __filename.endsWith('.js') : true;
 
 app.use(cors());
 app.use(express.json());
@@ -79,6 +80,16 @@ app.use('/api/*', (_req: Request, res: Response) => {
   sendError(res, 404, 'API endpoint not found');
 });
 
+// Final safety net: return JSON (not an HTML error page) for route errors.
+app.use((err: Error, _req: Request, res: Response, next: NextFunction) => {
+  console.error('Unhandled application error:', err);
+  if (res.headersSent) {
+    next(err);
+    return;
+  }
+  sendError(res, 500, 'Internal server error');
+});
+
 async function setupFrontend(expressApp: Express): Promise<void> {
   if (process.env.VERCEL) {
     return;
@@ -130,7 +141,12 @@ export const ready = (async () => {
   await setupFrontend(app);
 })();
 
-if (require.main === module) {
+const isMainModule =
+  typeof require !== 'undefined' &&
+  typeof module !== 'undefined' &&
+  require.main === module;
+
+if (isMainModule) {
   ready.then(() => {
     app.listen(PORT, () => {
       console.log(`Rescify Command Center running on http://localhost:${PORT}`);
