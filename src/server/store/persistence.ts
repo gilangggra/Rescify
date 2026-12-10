@@ -6,15 +6,23 @@ import { RescifyStore } from '../../shared/types';
 export type StorageBackend = 'memory' | 'file' | 's3';
 
 const IS_TEST = process.env.NODE_ENV === 'test';
+const IS_VERCEL = Boolean(process.env.VERCEL);
 const FILE_PATH =
   process.env.STORE_FILE?.trim() || path.resolve(process.cwd(), 'data', 'store.json');
 const S3_BUCKET = process.env.STORE_S3_BUCKET?.trim() || '';
 const S3_KEY = process.env.STORE_S3_KEY?.trim() || 'rescify/store.json';
 const REGION = process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION;
 
-// S3 takes precedence when configured; otherwise persist to a local JSON file.
+// S3 takes precedence when configured. Vercel functions have a read-only
+// filesystem, so without S3 they run in memory only (data resets per instance).
 // Tests run fully in memory so the seed data stays deterministic.
-let backend: StorageBackend = IS_TEST ? 'memory' : S3_BUCKET ? 's3' : 'file';
+let backend: StorageBackend = IS_TEST
+  ? 'memory'
+  : S3_BUCKET
+    ? 's3'
+    : IS_VERCEL
+      ? 'memory'
+      : 'file';
 
 let s3Client: S3Client | null = null;
 let pendingSnapshot: RescifyStore | null = null;
