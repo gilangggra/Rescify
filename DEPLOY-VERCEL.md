@@ -52,10 +52,37 @@ curl https://rescify-rho.vercel.app/api/health  # status Rescify
 ## Persistensi data di Vercel
 
 Filesystem function Vercel **read-only** dan tiap instance punya memori sendiri. Tanpa
-storage eksternal, data kembali ke seed saat cold start / pindah instance. Ini bukan
-masalah refresh browser.
+storage eksternal, data kembali ke seed saat cold start / pindah instance. Inilah penyebab
+error `Shelter with ID 'SHL-04' not found` saat edit/hapus: instance yang menangani request
+tidak punya data yang dibuat instance lain.
 
-Aktifkan backend S3 (bukan database) lewat **Project → Settings → Environment Variables**:
+Kode sekarang:
+
+- memuat snapshot terbaru dari storage **sebelum setiap request `/api`** (shared backend),
+- **menyimpan sebelum response sukses dikirim**, jadi request berikutnya (bisa di instance
+  lain) sudah melihat perubahan.
+
+### Opsi 1 — Vercel Blob (paling mudah, tanpa kredensial AWS)
+
+1. Vercel Dashboard → project **rescify** → tab **Storage** → **Create Database/Storage**
+   → pilih **Blob**.
+2. Access: **Private** (data posko tidak boleh publik).
+3. Setelah store dibuat, buka tab **Projects** → **Connect to Project** → pilih project
+   dan semua environment (Production, Preview, Development).
+4. Vercel otomatis menambahkan `BLOB_STORE_ID` + `VERCEL_OIDC_TOKEN` (rotasi otomatis,
+   tidak ada secret statis).
+5. **Redeploy** project.
+
+Cek:
+
+```bash
+curl https://rescify-rho.vercel.app/api/health
+# "storage": "blob-json", "persistence_target": "vercel-blob:rescify/store.json"
+```
+
+Opsional: ubah path blob dengan `STORE_BLOB_PATH=rescify/store.json`.
+
+### Opsi 2 — Amazon S3
 
 ```
 STORE_S3_BUCKET=nama-bucket
@@ -65,18 +92,15 @@ AWS_ACCESS_KEY_ID=...
 AWS_SECRET_ACCESS_KEY=...
 ```
 
-Lalu **Redeploy**. Cek:
+Tanpa env di atas, health menampilkan `"storage": "in-memory-json"`.
 
-```bash
-curl https://rescify-rho.vercel.app/api/health
-# "storage": "s3-json", "persistence_target": "s3://..."
-```
+### Catatan konsistensi
 
-Tanpa env tersebut, health akan menampilkan `"storage": "in-memory-json"` — artinya data
-hanya hidup selama instance masih warm.
+- Backend Blob memakai `useCache: false`, jadi penulisan terbaru langsung terbaca
+  (tidak menunggu propagasi cache sampai 60 detik).
+- Tetap bukan database: penulisan bersamaan bersifat *last write wins*.
+- Latensi API bertambah sedikit karena satu baca/tulis object storage per request.
 
-Alternatif tanpa kredensial AWS: Vercel Blob (`@vercel/blob`). Bilang saja kalau mau saya
-tambahkan sebagai backend ketiga.
 
 ## Catatan
 

@@ -8,6 +8,7 @@ import teamsRouter from './routes/teams';
 import {
   describeStorage,
   getStorageBackend,
+  isSharedStorage,
   loadSnapshot,
   saveSnapshot,
 } from './store/persistence';
@@ -22,19 +23,39 @@ const isCompiled =
 app.use(cors());
 app.use(express.json());
 
-// Persist after any successful mutating request (POST/PUT/PATCH/DELETE).
-// GET/HEAD/OPTIONS never change the data, so they are skipped.
-app.use((req: Request, res: Response, next: NextFunction) => {
+// Shared storage (Vercel Blob / S3) is the source of truth. Refresh the
+// in-memory copy before each API request so every instance sees the latest data.
+app.use('/api', async (_req: Request, _res: Response, next: NextFunction) => {
+  if (isSharedStorage()) {
+    try {
+      const snapshot = await loadSnapshot();
+      if (snapshot) replaceStore(snapshot);
+    } catch (error) {
+      console.error(`[store] Failed to refresh from ${describeStorage()}:`, error);
+    }
+  }
+  next();
+});
+
+// For mutations, persist before sending the success response so the next
+// request (possibly handled by another instance) already sees the change.
+app.use('/api', (req: Request, res: Response, next: NextFunction) => {
   if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
     next();
     return;
   }
 
-  res.on('finish', () => {
+  const sendJson = res.json.bind(res);
+  res.json = ((body: unknown) => {
     if (res.statusCode >= 200 && res.statusCode < 300) {
-      saveSnapshot(getStoreSnapshot());
+      void saveSnapshot(getStoreSnapshot()).finally(() => {
+        sendJson(body);
+      });
+      return res;
     }
-  });
+    return sendJson(body);
+  }) as Response['json'];
+
   next();
 });
 
@@ -127,7 +148,7 @@ export const ready = (async () => {
         console.log(`[store] Loaded persisted data from ${describeStorage()}`);
       } else {
         // First boot: write the seed data so the target exists and is inspectable.
-        saveSnapshot(getStoreSnapshot());
+        await saveSnapshot(getStoreSnapshot());
         console.log(`[store] No persisted data found; seeding ${describeStorage()}`);
       }
     } catch (error) {

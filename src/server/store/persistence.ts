@@ -3,37 +3,50 @@ import path from 'path';
 import type { S3Client } from '@aws-sdk/client-s3';
 import { RescifyStore } from '../../shared/types';
 
-export type StorageBackend = 'memory' | 'file' | 's3';
+export type StorageBackend = 'memory' | 'file' | 's3' | 'blob';
 
 const IS_TEST = process.env.NODE_ENV === 'test';
 const IS_VERCEL = Boolean(process.env.VERCEL);
+
 const FILE_PATH =
   process.env.STORE_FILE?.trim() || path.resolve(process.cwd(), 'data', 'store.json');
 const S3_BUCKET = process.env.STORE_S3_BUCKET?.trim() || '';
 const S3_KEY = process.env.STORE_S3_KEY?.trim() || 'rescify/store.json';
+const BLOB_KEY = process.env.STORE_BLOB_PATH?.trim() || 'rescify/store.json';
+// Connecting a Vercel Blob store to the project injects BLOB_STORE_ID
+// (plus an auto-rotating OIDC token). A read-write token also works.
+const BLOB_ENABLED = Boolean(
+  process.env.BLOB_STORE_ID || process.env.BLOB_READ_WRITE_TOKEN
+);
 const REGION = process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION;
 
-// S3 takes precedence when configured. Vercel functions have a read-only
-// filesystem, so without S3 they run in memory only (data resets per instance).
-// Tests run fully in memory so the seed data stays deterministic.
+// Priority: Blob > S3 > local file > memory. Vercel functions have a read-only
+// filesystem, so without remote storage they run in memory only.
 let backend: StorageBackend = IS_TEST
   ? 'memory'
-  : S3_BUCKET
-    ? 's3'
-    : IS_VERCEL
-      ? 'memory'
-      : 'file';
+  : BLOB_ENABLED
+    ? 'blob'
+    : S3_BUCKET
+      ? 's3'
+      : IS_VERCEL
+        ? 'memory'
+        : 'file';
 
 let s3Client: S3Client | null = null;
-let pendingSnapshot: RescifyStore | null = null;
-let isFlushing = false;
+let writeChain: Promise<void> = Promise.resolve();
 let warnedAboutMemoryFallback = false;
 
 export function getStorageBackend(): StorageBackend {
   return backend;
 }
 
+/** True when data lives outside this process and other instances can read it. */
+export function isSharedStorage(): boolean {
+  return backend === 's3' || backend === 'blob';
+}
+
 export function describeStorage(): string {
+  if (backend === 'blob') return `vercel-blob:${BLOB_KEY}`;
   if (backend === 's3') return `s3://${S3_BUCKET}/${S3_KEY}`;
   if (backend === 'file') return FILE_PATH;
   return 'in-memory only';
@@ -42,28 +55,23 @@ export function describeStorage(): string {
 /** Returns the last persisted snapshot, or null when none exists yet. */
 export async function loadSnapshot(): Promise<RescifyStore | null> {
   if (backend === 'memory') return null;
-  return backend === 's3' ? readS3Snapshot() : readFileSnapshot();
+  if (backend === 'blob') return readBlobSnapshot();
+  if (backend === 's3') return readS3Snapshot();
+  return readFileSnapshot();
 }
 
 /**
- * Queues a snapshot to be written. Writes are serialized and coalesced:
- * while a write is in flight only the newest snapshot is kept.
+ * Writes a snapshot and resolves when it has been persisted (or when the write
+ * failed and was logged). Writes are serialized so they never interleave.
  */
-export function saveSnapshot(snapshot: RescifyStore): void {
-  if (backend === 'memory') return;
-  pendingSnapshot = snapshot;
-  if (isFlushing) return;
-  isFlushing = true;
-  void flushQueue();
-}
+export function saveSnapshot(snapshot: RescifyStore): Promise<void> {
+  if (backend === 'memory') return Promise.resolve();
 
-async function flushQueue(): Promise<void> {
-  while (pendingSnapshot) {
-    const snapshot = pendingSnapshot;
-    pendingSnapshot = null;
-
+  writeChain = writeChain.then(async () => {
     try {
-      if (backend === 's3') {
+      if (backend === 'blob') {
+        await writeBlobSnapshot(snapshot);
+      } else if (backend === 's3') {
         await writeS3Snapshot(snapshot);
       } else if (backend === 'file') {
         await writeFileSnapshot(snapshot);
@@ -71,7 +79,6 @@ async function flushQueue(): Promise<void> {
     } catch (error) {
       if (backend === 'file' && isUnwritableError(error)) {
         backend = 'memory';
-        pendingSnapshot = null;
         if (!warnedAboutMemoryFallback) {
           warnedAboutMemoryFallback = true;
           console.warn(
@@ -79,13 +86,13 @@ async function flushQueue(): Promise<void> {
               'Falling back to in-memory storage; data will not survive a restart.'
           );
         }
-        break;
+        return;
       }
       console.error(`[store] Failed to persist to ${describeStorage()}:`, error);
     }
-  }
+  });
 
-  isFlushing = false;
+  return writeChain;
 }
 
 async function readFileSnapshot(): Promise<RescifyStore | null> {
@@ -122,8 +129,7 @@ async function readS3Snapshot(): Promise<RescifyStore | null> {
       new GetObjectCommand({ Bucket: S3_BUCKET, Key: S3_KEY })
     );
     if (!result.Body) return null;
-    const text = await result.Body.transformToString();
-    return parseSnapshot(text);
+    return parseSnapshot(await result.Body.transformToString());
   } catch (error) {
     if (isNotFoundError(error)) return null;
     throw error;
@@ -142,6 +148,28 @@ async function writeS3Snapshot(snapshot: RescifyStore): Promise<void> {
       ContentType: 'application/json',
     })
   );
+}
+
+async function readBlobSnapshot(): Promise<RescifyStore | null> {
+  const { get } = await import('@vercel/blob');
+
+  // useCache:false bypasses the CDN cache so a write made by another instance
+  // is visible immediately instead of up to 60 seconds later.
+  const result = await get(BLOB_KEY, { access: 'private', useCache: false });
+  if (!result || result.statusCode !== 200 || !result.stream) return null;
+
+  return parseSnapshot(await new Response(result.stream).text());
+}
+
+async function writeBlobSnapshot(snapshot: RescifyStore): Promise<void> {
+  const { put } = await import('@vercel/blob');
+
+  await put(BLOB_KEY, JSON.stringify(snapshot), {
+    access: 'private',
+    addRandomSuffix: false,
+    allowOverwrite: true,
+    contentType: 'application/json',
+  });
 }
 
 function parseSnapshot(text: string): RescifyStore | null {
