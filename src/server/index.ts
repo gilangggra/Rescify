@@ -68,7 +68,10 @@ async function setupFrontend(expressApp: Express): Promise<void> {
     return;
   }
 
-  const clientDistDir = path.resolve(__dirname, '../../dist/public');
+  // __dirname is dist/server/server when compiled, src/server under ts-node.
+  const clientDistDir = isCompiled
+    ? path.resolve(__dirname, '../../public')
+    : path.resolve(__dirname, '../../dist/public');
 
   if (fs.existsSync(clientDistDir)) {
     expressApp.use(express.static(clientDistDir));
