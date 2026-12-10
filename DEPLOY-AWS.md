@@ -15,7 +15,8 @@ Dua file sudah disiapkan:
 
 ## Opsi A — App Runner dari GitHub (paling mudah, tanpa CLI)
 
-Prasyarat: repo `gilangggra/Rescify` berisi perubahan ini (commit + push).
+Prasyarat: repo `gilangggra/Rescify` berisi perubahan ini (commit + push). Commit lokal sudah
+dibuat, tapi push harus dari akun GitHub pemilik repo (`gilangggra`).
 
 1. Buka **AWS Console** → cari **App Runner** → **Create an App Runner service**.
 2. **Source**:
@@ -98,19 +99,43 @@ Untuk update berikutnya cukup `docker build/push`; App Runner auto-deploy jika
 
 ---
 
-## Opsi C — Elastic Beanstalk (upload ZIP, tanpa Docker)
+## Opsi C — Elastic Beanstalk (upload ZIP, tanpa Docker/CLI/GitHub)
 
-1. Build dulu secara lokal: `npm ci && npm run build`.
-2. ZIP **tanpa** `node_modules` dan `dist`? Jangan — sertakan `dist/` hasil build, lalu di EB
-   set start command `node dist/server/server/index.js`.
-3. Buat environment **Node.js 22** di Elastic Beanstalk, upload ZIP.
-4. Platform EB meneruskan `PORT=8080`; server sudah membaca `process.env.PORT`.
+Zip siap upload sudah dibuat: **`dist/rescify-eb.zip`** (berisi `dist/` hasil build +
+`package.json` + `package-lock.json`; dependency di-install oleh platform).
 
-Cara paling aman: gunakan `Dockerfile` (Opsi B) atau `apprunner.yaml` (Opsi A).
+1. AWS Console → **Elastic Beanstalk** → **Create application**.
+2. Application name: `rescify`. Platform: **Node.js 22** (Amazon Linux 2023).
+3. Application code: **Upload your code** → pilih `dist/rescify-eb.zip`.
+4. Preset: **Single instance** (cukup untuk demo; hindari multi-instance karena data in-memory).
+5. **Next** sampai **Submit** → tunggu environment **Health: Ok** (±3–5 menit).
+6. Buka URL environment (`http://rescify.xxx.<region>.elasticbeanstalk.com`).
+
+Platform menjalankan `npm start` (`node dist/server/server/index.js`) dan mengisi `PORT=8080`.
+Server sudah membaca `process.env.PORT`, jadi tidak perlu konfigurasi tambahan.
+
+Untuk update: build ulang lalu zip lagi.
+
+```bash
+npm run build
+zip -qr dist/rescify-eb.zip package.json package-lock.json dist -x '*.DS_Store'
+```
 
 ---
 
-## Biaya & catatan
+## Catatan tentang data (penting)
+
+Data disimpan **in-memory** (`src/server/store/jsonStore.ts`), jadi:
+
+- Hilang setiap restart / deploy ulang.
+- Tidak konsisten jika service jalan lebih dari 1 instance.
+
+Untuk demo/tugas ini biasanya cukup. Kalau butuh permanen, ganti `jsonStore` dengan
+**DynamoDB** (atau RDS). Beri tahu saya kalau mau dikerjakan.
+
+---
+
+## Biaya & catatan lain
 
 - App Runner: ada biaya instance per jam + request; dengan 1 vCPU/2 GB kira-kira
   **±USD 25/bulan jika menyala 24 jam**. Untuk demo/tugas, matikan service jika tidak dipakai.
