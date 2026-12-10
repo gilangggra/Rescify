@@ -13,6 +13,7 @@
     "test": "node -e \"process.env.TS_NODE_PROJECT='tsconfig.server.json'; process.env.NODE_ENV='test'; require('child_process').execFileSync(process.execPath, ['--test', '-r', 'ts-node/register', 'tests/api.test.ts'], { stdio: 'inherit' })\""
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1188.0",
     "cors": "^2.8.5",
     "express": "^4.21.2"
   },

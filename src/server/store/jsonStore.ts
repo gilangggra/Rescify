@@ -100,6 +100,25 @@ export function getStoreSnapshot(): RescifyStore {
   };
 }
 
+/** Replaces the in-memory data with a previously persisted snapshot. */
+export function replaceStore(snapshot: RescifyStore): void {
+  store.shelters.splice(
+    0,
+    store.shelters.length,
+    ...snapshot.shelters.map((s) => ({ ...s }))
+  );
+  store.response_teams.splice(
+    0,
+    store.response_teams.length,
+    ...snapshot.response_teams.map((t) => ({ ...t }))
+  );
+  store.emergency_dispatches.splice(
+    0,
+    store.emergency_dispatches.length,
+    ...snapshot.emergency_dispatches.map((d) => ({ ...d }))
+  );
+}
+
 export function generateNextId<T>(
   items: T[],
   prefix: string,

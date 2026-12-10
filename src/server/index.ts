@@ -5,7 +5,13 @@ import path from 'path';
 import dispatchesRouter from './routes/dispatches';
 import sheltersRouter from './routes/shelters';
 import teamsRouter from './routes/teams';
-import { store } from './store/jsonStore';
+import {
+  describeStorage,
+  getStorageBackend,
+  loadSnapshot,
+  saveSnapshot,
+} from './store/persistence';
+import { getStoreSnapshot, replaceStore, store } from './store/jsonStore';
 import { sendError, sendSuccess } from './utils/response';
 
 const app: Express = express();
@@ -14,6 +20,22 @@ const isCompiled = __filename.endsWith('.js');
 
 app.use(cors());
 app.use(express.json());
+
+// Persist after any successful mutating request (POST/PUT/PATCH/DELETE).
+// GET/HEAD/OPTIONS never change the data, so they are skipped.
+app.use((req: Request, res: Response, next: NextFunction) => {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+    next();
+    return;
+  }
+
+  res.on('finish', () => {
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      saveSnapshot(getStoreSnapshot());
+    }
+  });
+  next();
+});
 
 app.use((err: Error & { status?: number }, _req: Request, res: Response, next: NextFunction) => {
   if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
@@ -31,7 +53,11 @@ app.get('/api/health', (_req: Request, res: Response) => {
 
   sendSuccess(res, 200, 'Rescify API is running', {
     status: 'ok',
-    storage: 'in-memory-json',
+    storage:
+      getStorageBackend() === 'memory'
+        ? 'in-memory-json'
+        : `${getStorageBackend()}-json`,
+    persistence_target: describeStorage(),
     counts: {
       shelters: store.shelters.length,
       total_occupancy: totalOccupancy,
@@ -81,7 +107,28 @@ async function setupFrontend(expressApp: Express): Promise<void> {
   }
 }
 
-export const ready = setupFrontend(app);
+export const ready = (async () => {
+  if (getStorageBackend() !== 'memory') {
+    try {
+      const snapshot = await loadSnapshot();
+      if (snapshot) {
+        replaceStore(snapshot);
+        console.log(`[store] Loaded persisted data from ${describeStorage()}`);
+      } else {
+        // First boot: write the seed data so the target exists and is inspectable.
+        saveSnapshot(getStoreSnapshot());
+        console.log(`[store] No persisted data found; seeding ${describeStorage()}`);
+      }
+    } catch (error) {
+      console.error(
+        `[store] Failed to load data from ${describeStorage()}; using seed data.`,
+        error
+      );
+    }
+  }
+
+  await setupFrontend(app);
+})();
 
 if (require.main === module) {
   ready.then(() => {

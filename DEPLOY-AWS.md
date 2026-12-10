@@ -123,15 +123,67 @@ zip -qr dist/rescify-eb.zip package.json package-lock.json dist -x '*.DS_Store'
 
 ---
 
-## Catatan tentang data (penting)
+## Persistensi data tanpa database
 
-Data disimpan **in-memory** (`src/server/store/jsonStore.ts`), jadi:
+Data tetap dilayani dari memori, tetapi setiap request yang mengubah data
+(`POST`/`PUT`/`DELETE` yang sukses) otomatis disimpan ke storage:
 
-- Hilang setiap restart / deploy ulang.
-- Tidak konsisten jika service jalan lebih dari 1 instance.
+| Backend | Aktif saat | Lokasi | Tahan restart/redeploy |
+| --- | --- | --- | --- |
+| `memory` | `NODE_ENV=test` atau file tidak bisa ditulis | RAM | Tidak |
+| `file` | default | `data/store.json` (bisa diubah via `STORE_FILE`) | Tahan restart proses; **hilang jika instance diganti/redeploy** |
+| `s3` | `STORE_S3_BUCKET` di-set | `s3://<bucket>/rescify/store.json` | **Ya** |
 
-Untuk demo/tugas ini biasanya cukup. Kalau butuh permanen, ganti `jsonStore` dengan
-**DynamoDB** (atau RDS). Beri tahu saya kalau mau dikerjakan.
+Cek backend aktif:
+
+```bash
+curl https://<url>/api/health   # lihat field "storage" dan "persistence_target"
+```
+
+### Mengaktifkan S3 (disarankan untuk AWS)
+
+1. Buat bucket S3 (Region sama dengan EB/App Runner), **Block all public access: On**.
+2. Beri izin ke role instance:
+   - Elastic Beanstalk: role **EC2 instance profile** (`aws-elasticbeanstalk-ec2-role`)
+   - App Runner: role **instance** service
+   - Policy tambahan:
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {
+         "Effect": "Allow",
+         "Action": ["s3:GetObject", "s3:PutObject"],
+         "Resource": "arn:aws:s3:::NAMA-BUCKET/rescify/*"
+       }
+     ]
+   }
+   ```
+
+3. Set environment variables di service:
+
+   ```
+   STORE_S3_BUCKET=nama-bucket
+   STORE_S3_KEY=rescify/store.json      # opsional
+   AWS_REGION=ap-southeast-1            # atau region project kamu
+   ```
+
+4. Restart/redeploy. Saat boot pertama, seed data otomatis ditulis ke S3.
+
+### Elastic Beanstalk (langkah singkat)
+
+Setelah environment jadi: **Configuration → Environment properties** → tambahkan
+`STORE_S3_BUCKET` dan `AWS_REGION` → **Apply**. Tidak perlu upload ulang ZIP.
+
+### Catatan penting
+
+- Tetap jalankan **1 instance**. S3 menyimpan satu objek JSON; kalau banyak instance
+  menulis bersamaan, yang terakhir menang (last-write-wins).
+- Ini **bukan database**: tidak ada transaksi/locking. Cocok untuk demo/tugas dengan
+  trafik rendah.
+- File mode di App Runner/Docker bersifat sementara (filesystem container hilang saat
+  redeploy) — gunakan S3 di sana.
 
 ---
 

@@ -5,6 +5,9 @@ docs/
 node_modules/
 */node_modules/
 
+# Local persisted JSON store (file backend)
+data/
+
 # Build outputs
 dist/
 */dist/
